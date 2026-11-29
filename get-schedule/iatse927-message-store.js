@@ -155,52 +155,46 @@ async function appendMessageViaRest(text, options) {
     `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents:runQuery`
   );
 
-  const checkQuery = {
-    structuredQuery: {
-      from: [{ collectionId: COLLECTION }],
-      where: {
-        compositeFilter: {
-          op: "OR",
-          filters: [
-            {
-              fieldFilter: {
-                field: { fieldPath: "messageId" },
-                op: "EQUAL",
-                value: { stringValue: messageId }
-              }
-            },
-            {
-              fieldFilter: {
-                field: { fieldPath: "contentHash" },
-                op: "EQUAL",
-                value: { stringValue: hash }
-              }
-            }
-          ]
-        }
+  // Firestore OR queries across fields require a composite index. Ingest must
+  // work with a default database, so use the automatically indexed fields one
+  // at a time instead of allowing the duplicate check to block every write.
+  for (const [fieldPath, stringValue] of [
+    ["messageId", messageId],
+    ["contentHash", hash]
+  ]) {
+    const checkQuery = {
+      structuredQuery: {
+        from: [{ collectionId: COLLECTION }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath },
+            op: "EQUAL",
+            value: { stringValue }
+          }
+        },
+        limit: 1
+      }
+    };
+
+    const queryRes = await fetch(queryUrl, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json"
       },
-      limit: 1
+      body: JSON.stringify(checkQuery)
+    });
+
+    if (!queryRes.ok) {
+      const body = await queryRes.text();
+      throw new Error(`Firestore REST query failed (${queryRes.status}): ${body}`);
     }
-  };
 
-  const queryRes = await fetch(queryUrl, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(checkQuery)
-  });
-
-  if (!queryRes.ok) {
-    const body = await queryRes.text();
-    throw new Error(`Firestore REST query failed (${queryRes.status}): ${body}`);
-  }
-
-  const queryData = await queryRes.json();
-  if (queryData[0]?.document) {
-    const docId = queryData[0].document.name.split("/").pop();
-    return { appended: false, id: docId };
+    const queryData = await queryRes.json();
+    if (queryData[0]?.document) {
+      const docId = queryData[0].document.name.split("/").pop();
+      return { appended: false, id: docId };
+    }
   }
 
   const docId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
